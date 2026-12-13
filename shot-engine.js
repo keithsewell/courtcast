@@ -12,8 +12,8 @@ class ShotEngine{
   if(t<this.cooldown)return events;
   if(!old||t-old.t>150||t<=old.t){this.path=[this.prev];return events}
   const dt=(t-old.t)/1000,dx=p.x-old.x,dy=p.y-old.y;
-  const badSize=p.size&&old.size&&(p.size/old.size>1.8||old.size/p.size>1.8);
-  if(badSize||Math.hypot(dx,dy)>Math.max(.23,12*dt)){
+  const badSize=p.size&&old.size&&(p.size/old.size>2.3||old.size/p.size>2.3);
+  if(badSize||Math.hypot(dx,dy)>Math.max(.34,17*dt)){
    if(this.cross)finish('uncertain');this.path=[this.prev];return events
   }
   this.path.push(this.prev);this.path=this.path.filter(q=>t-q.t<=400).slice(-12);
@@ -26,9 +26,9 @@ class ShotEngine{
   if(old.y<0&&p.y>=0&&dy>.025){
    const x=old.x+(p.x-old.x)*(-old.y)/dy;
    const above=this.path.slice(0,-1).filter(q=>q.y<-.09&&Math.abs(q.x)<1.05);
-   const first=above[0],last=above[above.length-1];
-   const consistent=above.length>=2&&first.y<-.27&&last.y-first.y>.06&&t-first.t<=360;
-   if(consistent&&Math.abs(x)<=.33&&Math.abs(p.x)<=.43){this.cross={t};}
+   const first=above.reduce((a,b)=>!a||b.y<a.y?b:a,null),last=above[above.length-1];
+   const consistent=above.length>=2&&first.y<-.27&&last.t>first.t&&last.y-first.y>.06&&t-first.t<=360;
+   if(consistent&&Math.abs(x)<=.37&&Math.abs(p.x)<=.43){this.cross={t};}
    else if(consistent){finish('uncertain')}
   }
   return events
