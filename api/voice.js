@@ -1,6 +1,6 @@
 const crypto=require('node:crypto');
 const voices={
-veteran:{voice:'cedar',instructions:'An experienced American basketball play-by-play broadcaster. Rich, confident, crisp, conversational. Quick athletic cadence. Sound genuinely excited on big plays, never robotic or theatrical. Speak only the supplied words.'},
+veteran:{voice:'onyx',instructions:'An experienced American basketball play-by-play broadcaster. Rich, confident, crisp, conversational. Quick athletic cadence. Sound genuinely excited on big plays, never robotic or theatrical. Speak only the supplied words.'},
 hype:{voice:'ash',instructions:'Energetic basketball arena and pickup game announcer. Explosive but intelligible, punchy, confident, natural. Quick reactions, strong emphasis, no added words.'},
 street:{voice:'verse',instructions:'Charismatic relaxed American pickup basketball commentator. Cool and rhythmic, playful energy, conversational and authentic, never forced slang. Short quick calls, no added words.'},
 playmaker:{voice:'marin',instructions:'Confident upbeat female American sports broadcaster. Sharp timing, clear diction, warm personality and exciting calls. Short punchy reactions, no added words.'}
@@ -18,7 +18,7 @@ if(!Object.hasOwn(voices,voice)||!Object.hasOwn(clips,clip))return res.status(40
 const preset=voices[voice];
 try{
 const upstream=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4o-mini-tts',voice:preset.voice,input:clips[clip],instructions:preset.instructions,response_format:'mp3'}),signal:AbortSignal.timeout(24000)});
-if(!upstream.ok){console.warn('Voice provider HTTP '+upstream.status);return res.status(502).json({error:'Voice service HTTP '+upstream.status+(upstream.status===403?' — enable Audio speech write permission on your OpenAI API key.':'. Check API permissions and billing.')});}
+if(!upstream.ok){const detail=await upstream.json().catch(()=>({}));const safe=x=>typeof x==='string'&&/^[a-zA-Z0-9_.:-]{1,100}$/.test(x)?x:'unknown';console.warn('Voice provider HTTP '+upstream.status+' preset='+voice+' clip='+clip+' type='+safe(detail.error?.type)+' code='+safe(detail.error?.code));return res.status(502).json({error:'Voice service HTTP '+upstream.status+(upstream.status===403?' — enable Audio speech write permission on your OpenAI API key.':'. Check API permissions and billing.')});}
 const bytes=Buffer.from(await upstream.arrayBuffer());res.setHeader('Content-Type','audio/mpeg');return res.status(200).send(bytes);
 }catch(e){return res.status(502).json({error:'Voice generation timed out or could not connect.'});}
 };
