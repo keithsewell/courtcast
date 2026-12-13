@@ -8,6 +8,39 @@
   let stream = null, fileUrl = null, running = false, busy = false, runId = 0;
   let engine = new ShotEngineV2(), lastDets = [], trail = [], history = [];
   let nFrames = 0, infMs = 0, lastPerf = 0, fpsCount = 0, fpsT = 0, fps = 0, hoopFull = null, frameNo = 0;
+  // Dark mini-ball tracker: background subtraction around the hoop (the model is only trained on orange balls)
+  const dcan = document.createElement('canvas'), dg = dcan.getContext('2d', { willReadFrequently: true });
+  const dark = { bg: null, region: null, hx: 0, hy: 0 };
+  function darkRegion(h) {
+    const W = v.videoWidth, H = v.videoHeight;
+    const x0 = Math.max(0, h.x - 4.5 * h.w), y0 = Math.max(0, h.y - 4 * h.h), x1 = Math.min(W, h.x + 4.5 * h.w), y1 = Math.min(H, h.y + 3 * h.h);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  function darkDetect(h) {
+    // Re-anchor the region (and reset the background) only when the hoop really moves
+    if (!dark.region || Math.hypot(h.x - dark.hx, h.y - dark.hy) > 0.5 * h.w) { dark.region = darkRegion(h); dark.hx = h.x; dark.hy = h.y; dark.bg = null; }
+    const R = dark.region, sc = Math.min(1, 320 / Math.max(R.w, R.h)), w = Math.max(1, Math.round(R.w * sc)), hh = Math.max(1, Math.round(R.h * sc));
+    if (dcan.width !== w || dcan.height !== hh) { dcan.width = w; dcan.height = hh; dark.bg = null; }
+    dg.drawImage(v, R.x, R.y, R.w, R.h, 0, 0, w, hh);
+    const px = dg.getImageData(0, 0, w, hh).data, n = w * hh, g = new Float32Array(n), mask = new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = 0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2];
+    if (!dark.bg) { dark.bg = g; return []; }
+    const bg = dark.bg;
+    for (let i = 0; i < n; i++) { mask[i] = (bg[i] - g[i] > 35 && g[i] < 90) ? 1 : 0; if (!mask[i]) bg[i] += 0.05 * (g[i] - bg[i]); }
+    const minD = 0.15 * h.w * sc, maxD = 0.8 * h.w * sc, q = new Int32Array(n), out = [];
+    for (let i = 0; i < n; i++) {
+      if (!mask[i]) continue;
+      let head = 0, tail = 1, sx = 0, sy = 0, mnx = w, mny = hh, mxx = 0, mxy = 0; q[0] = i; mask[i] = 0;
+      while (head < tail) { const k = q[head++], x = k % w, y = (k / w) | 0; sx += x; sy += y; if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y;
+        if (x > 0 && mask[k - 1]) { mask[k - 1] = 0; q[tail++] = k - 1; } if (x < w - 1 && mask[k + 1]) { mask[k + 1] = 0; q[tail++] = k + 1; }
+        if (y > 0 && mask[k - w]) { mask[k - w] = 0; q[tail++] = k - w; } if (y < hh - 1 && mask[k + w]) { mask[k + w] = 0; q[tail++] = k + w; } }
+      const bw = mxx - mnx + 1, bh = mxy - mny + 1, d = Math.max(bw, bh);
+      if (d < minD || d > maxD || bw / bh < 0.5 || bw / bh > 2 || tail / (bw * bh) < 0.45) continue;
+      out.push({ cls: 0, conf: 0.9, x: R.x + (sx / tail) / sc, y: R.y + (sy / tail) / sc, w: bw / sc, h: bh / sc });
+    }
+    return out;
+  }
+  let hoopBusy = false, pendingHoop = null;
   let audioCtx = null, clips = new Map(), muted = false, source = null;
   const state = t => $('state').textContent = t, perf = t => $('perf').textContent = t, aStatus = t => $('audioStatus').textContent = t;
 
@@ -65,6 +98,12 @@
     try {
       const W = v.videoWidth, H = v.videoHeight;
       let dets;
+      if ($('ballMode').value === 'dark') {
+        // Model finds the hoop now and then (in the background); motion tracking follows the dark ball every frame.
+        if ((!hoopFull || frameNo % 15 === 0) && !hoopBusy) { hoopBusy = true; detect('full', 0, 0, W, H).then(md => { const hp = md.filter(d => d.cls === 1 && d.conf > 0.45).sort((a, b) => b.conf - a.conf)[0]; if (hp) { hoopFull = hp; pendingHoop = hp; } }).catch(e => console.warn(e)).finally(() => hoopBusy = false); }
+        dets = hoopFull ? darkDetect(hoopFull) : [];
+        if (pendingHoop) { dets.push({ ...pendingHoop }); pendingHoop = null; }
+      } else {
       if ($('fast').checked && !sessions.fast && !fastLoading) { fastLoading = ort.InferenceSession.create(MODELS.fast.url, { executionProviders: [backend], graphOptimizationLevel: 'all' }).then(x => sessions.fast = x).catch(e => console.warn(e)); }
       const useFast = $('fast').checked && sessions.fast && hoopFull && frameNo % 30 !== 0;
       if (useFast) {
@@ -72,9 +111,10 @@
         const x0 = Math.max(0, Math.min(W - side, hoopFull.x - side / 2)), y0 = Math.max(0, Math.min(H - side, hoopFull.y - 0.6 * side));
         dets = await detect('fast', x0, y0, side, side);
       } else dets = await detect('full', 0, 0, W, H);
+      }
       if (token !== runId) return;
       const hoop = dets.filter(d => d.cls === 1 && d.conf > 0.45).sort((a, b) => b.conf - a.conf)[0];
-      if (hoop) hoopFull = hoop;
+      if (hoop && $('ballMode').value !== 'dark') hoopFull = hoop;
       frameNo++;
       // Use the video's own clock for files so timing stays true even if we skip frames
       const t = stream ? tFrame : v.currentTime * 1000;
@@ -85,7 +125,7 @@
       nFrames++; fpsCount++;
       const now = performance.now();
       if (now - fpsT > 1000) { fps = fpsCount * 1000 / (now - fpsT); fpsCount = 0; fpsT = now; }
-      if (now - lastPerf > 250) { draw(); perf(`${backend.toUpperCase()} · ${$('fast').checked ? 'fast' : 'full'} mode · ${Math.round(infMs)} ms per frame · ${fps.toFixed(0)} frames/sec analyzed · hoop ${engine.hoop ? 'locked' : 'searching…'}`); state(engine.hoop ? 'LIVE · HOOP LOCKED' : 'LIVE · FINDING HOOP'); lastPerf = now; }
+      if (now - lastPerf > 250) { draw(); perf(`${backend.toUpperCase()} · ${$('ballMode').value === 'dark' ? 'dark-ball' : $('fast').checked ? 'fast' : 'full'} mode · ${Math.round(infMs)} ms per frame · ${fps.toFixed(0)} frames/sec analyzed · hoop ${engine.hoop ? 'locked' : 'searching…'}`); state(engine.hoop ? 'LIVE · HOOP LOCKED' : 'LIVE · FINDING HOOP'); lastPerf = now; }
       else draw();
     } catch (e) { console.error(e); state('ERROR'); perf(e.message); }
     finally { busy = false; }
@@ -131,7 +171,7 @@
 
   // ---------- Camera / video ----------
   function stopAll() {
-    runId++; running = false; engine.reset(); trail = []; hoopFull = null; frameNo = 0;
+    runId++; running = false; engine.reset(); trail = []; hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null;
     stream?.getTracks().forEach(t => t.stop()); stream = null; v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
     if (fileUrl) URL.revokeObjectURL(fileUrl); fileUrl = null; draw(); if (backend) state('READY · ' + backend.toUpperCase());
   }
@@ -146,7 +186,7 @@
   $('start').onclick = async () => {
     if (!v.videoWidth) { perf('Turn on the camera or load a video first.'); return; }
     unlock().catch(() => { }); if (clips.size === 0) $('loadDavid').click();
-    const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; fpsT = performance.now();
+    const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null; fpsT = performance.now();
     const rate = parseFloat(new URLSearchParams(location.search).get('rate')); if (!stream && rate > 0 && rate <= 1) v.playbackRate = rate; // ?rate=0.5 analyzes uploaded video in slow motion on slow devices
     await v.play().catch(() => { }); state('LIVE'); schedule(token);
   };
@@ -185,6 +225,8 @@
   document.querySelectorAll('[data-preview]').forEach(b => b.onclick = async () => { await unlock(); if (!clips.has(b.dataset.preview)) { aStatus('Load this clip first.'); return; } play(b.dataset.preview); });
   $('mute').onclick = () => { muted = !muted; $('mute').textContent = muted ? 'Unmute' : 'Mute'; if (muted && source) try { source.stop(); } catch { } };
 
+  try { const m = localStorage.getItem('courtcast-ball'); if (m) $('ballMode').value = m; } catch { }
+  $('ballMode').onchange = () => { try { localStorage.setItem('courtcast-ball', $('ballMode').value); } catch { } engine.reset(); dark.region = null; dark.bg = null; hoopFull = null; };
   // Test hook for automated checks
   window.__courtcast = { get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
   loadModels();

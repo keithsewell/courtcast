@@ -4,7 +4,7 @@
 (function (root) {
   class ShotEngineV2 {
     constructor(opts = {}) {
-      this.o = Object.assign({ ballConf: 0.3, ballNearHoopConf: 0.15, hoopConf: 0.45, shotTimeoutMs: 2200, cooldownMs: 700 }, opts);
+      this.o = Object.assign({ ballConf: 0.3, ballNearHoopConf: 0.15, hoopConf: 0.45, upMargin: 0.1, shotTimeoutMs: 2200, cooldownMs: 700 }, opts);
       this.reset();
     }
     reset() { this.hoop = null; this.balls = []; this.phase = 'idle'; this.upT = 0; this.cool = -1e9; this.lastAbove = null; }
@@ -47,7 +47,7 @@
       if (t < this.cool) return ev;
 
       // "Up zone": ball clearly above the rim and within a few hoop-widths sideways
-      const inUp = p => p.y < R.top - 0.3 * R.h && Math.abs(p.x - R.cx) < 4 * R.w && p.y > R.top - 6 * R.h;
+      const inUp = p => p.y < R.top - this.o.upMargin * R.h && Math.abs(p.x - R.cx) < 4 * R.w && p.y > R.top - 6 * R.h;
       const finish = (type, extra = {}) => { ev.push({ type, t, ...extra }); this.phase = 'idle'; this.cool = t + this.o.cooldownMs; this.lastAbove = null; };
 
       if (this.phase === 'idle') {
