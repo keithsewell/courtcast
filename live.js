@@ -248,6 +248,9 @@
 
   try { const m = localStorage.getItem('courtcast-ball'); if (m) $('ballMode').value = m; } catch { }
   $('ballMode').onchange = () => { try { localStorage.setItem('courtcast-ball', $('ballMode').value); } catch { } engine.reset(); dark.region = null; dark.bg = null; hoopFull = null; };
+  // If ElevenLabs runs out of credits, fall back to the OpenAI hype voice so the session keeps talking
+  const armQuota = () => { ann.onQuota = () => { $('announcer').value = 'hype'; ann.setVoice('hype'); try { localStorage.setItem('courtcast-voice', 'hype'); } catch { } aStatus('ElevenLabs credits are used up for this month — switched to the Hype announcer.'); ann.preload(); armQuota(); }; };
+  armQuota();
   $('chatter').onchange = () => { ann.chatter = $('chatter').checked; };
   $('crowdOn').onchange = () => { ann.crowd.setOn($('crowdOn').checked); };
   try { $('playerName').value = localStorage.getItem('courtcast-name') || ''; } catch { }
@@ -266,7 +269,7 @@
   }).catch(() => { });
   $('announcer').onchange = () => { ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
   try { const vv = localStorage.getItem('courtcast-voice'); if (vv) $('announcer').value = vv; } catch { }
-  $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); ann.setName($('playerName').value); aStatus('Loading voice…'); const id = ann.name ? 'nMake_0' : 'make_0'; try { await ann.load(id); await ann.load('heat3_0'); aStatus('Voice ready.'); ann.gen++; const p = ann.playId(id, true); if (p) await p; ann.playId('heat3_0', false); } catch (e) { aStatus(e.message); } };
+  $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); ann.setName($('playerName').value); aStatus('Loading voice…'); const id = ann.name ? 'nMake_0' : 'make_0'; try { await ann.load(id); await ann.load('heat3_0'); aStatus('Voice ready.'); ann.gen++; const p = ann.playId(id, true); if (p) await p; ann.playId('heat3_0', false); } catch (e) { aStatus(/quota/.test(e.message) ? 'ElevenLabs credits are used up for this month. Pick Charlie (already saved) or the Hype announcer.' : e.message); } };
   // Test hook for automated checks
   window.__courtcast = { ann, get engine() { return engine; }, get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
   loadModels();

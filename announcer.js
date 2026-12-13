@@ -35,7 +35,7 @@
       const cats = ORDER.filter(c => this.name || !NAMED.includes(c));
       const ids = cats.flatMap(c => CourtCastLines.ids(c)).filter(id => !this.buf.has(this.key(id)));
       let done = 0, failed = 0, lastErr = ''; const total = ids.length, queue = ids.slice();
-      const worker = async () => { while (queue.length) { const id = queue.shift(); try { await this.load(id); done++; } catch (e) { failed++; lastErr = e.message; } this.status(failed && !done ? 'Announcer problem: ' + lastErr : `Announcer: ${done}/${total} lines ready${failed ? ` (${failed} failed: ${lastErr})` : ''}`); } };
+      const worker = async () => { while (queue.length) { const id = queue.shift(); try { await this.load(id); done++; } catch (e) { failed++; lastErr = e.message; if (this.voice.startsWith('el_') && /quota|payment_required|401|402/.test(e.message) && this.onQuota) { queue.length = 0; const cb = this.onQuota; this.onQuota = null; setTimeout(cb, 0); return; } } this.status(failed && !done ? 'Announcer problem: ' + lastErr : `Announcer: ${done}/${total} lines ready${failed ? ` (${failed} failed: ${lastErr})` : ''}`); } };
       this.loading = Promise.all(Array.from({ length: this.voice.startsWith('el_') ? 2 : 5 }, worker)).then(() => { if (!total) this.status('Announcer ready.'); });
       return this.loading;
     }
