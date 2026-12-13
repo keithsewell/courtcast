@@ -24,7 +24,7 @@
     makes: n => `That's ${n} makes!`,
   };
   function text(id) {
-    let m = /^([a-zA-Z]+)_(\d+)$/.exec(id);
+    let m = /^([a-zA-Z]+[0-9]?)_(\d+)$/.exec(id);
     if (m && L[m[1]] && L[m[1]][+m[2]] !== undefined) return L[m[1]][+m[2]];
     m = /^stat_(\d{1,3})_(\d{1,3})$/.exec(id); if (m && +m[1] <= +m[2] && +m[2] <= 200) return T.stat(+m[1], +m[2]);
     m = /^pct_(\d{1,3})$/.exec(id); if (m && +m[1] <= 100) return T.pct(+m[1]);
