@@ -17,7 +17,7 @@ const {voice,clip}=req.body||{};
 if(!Object.hasOwn(voices,voice)||!Object.hasOwn(clips,clip))return res.status(400).json({error:'Unknown announcer or clip'});
 const preset=voices[voice];
 try{
-const upstream=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4o-mini-tts',voice:preset.voice,input:clips[clip],instructions:preset.instructions,response_format:'mp3'}),signal:AbortSignal.timeout(24000)});
+const upstream=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4o-mini-tts',voice:preset.voice,input:clips[clip],instructions:preset.instructions+' Deliver like an urgent live reaction, not narration. Start immediately, no pauses between words, finish sharply. Aim for under one second for short calls.',speed:1.28,response_format:'mp3'}),signal:AbortSignal.timeout(24000)});
 if(!upstream.ok){const detail=await upstream.json().catch(()=>({}));const safe=x=>typeof x==='string'&&/^[a-zA-Z0-9_.:-]{1,100}$/.test(x)?x:'unknown';console.warn('Voice provider HTTP '+upstream.status+' preset='+voice+' clip='+clip+' type='+safe(detail.error?.type)+' code='+safe(detail.error?.code));return res.status(502).json({error:'Voice service HTTP '+upstream.status+(upstream.status===403?' — enable Audio speech write permission on your OpenAI API key.':'. Check API permissions and billing.')});}
 const bytes=Buffer.from(await upstream.arrayBuffer());res.setHeader('Content-Type','audio/mpeg');return res.status(200).send(bytes);
 }catch(e){return res.status(502).json({error:'Voice generation timed out or could not connect.'});}
