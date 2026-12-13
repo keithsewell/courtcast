@@ -145,7 +145,7 @@
   v.onloadeddata = draw; v.onended = () => { running = false; state('VIDEO DONE'); };
   $('start').onclick = async () => {
     if (!v.videoWidth) { perf('Turn on the camera or load a video first.'); return; }
-    unlock().catch(() => { }); if (clips.size === 0 && $('code').value.trim()) $('loadDavid').click();
+    unlock().catch(() => { }); if (clips.size === 0) $('loadDavid').click();
     const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; fpsT = performance.now();
     const rate = parseFloat(new URLSearchParams(location.search).get('rate')); if (!stream && rate > 0 && rate <= 1) v.playbackRate = rate; // ?rate=0.5 analyzes uploaded video in slow motion on slow devices
     await v.play().catch(() => { }); state('LIVE'); schedule(token);
@@ -169,14 +169,13 @@
     clips.set(type, { buffer: b, offset: off, duration: end - off });
   }
   $('loadDavid').onclick = async () => {
-    const code = $('code').value.trim(); if (!code) { aStatus('Enter the beta code first.'); return; }
-    $('loadDavid').disabled = true;
+    if ($('loadDavid').disabled) return; $('loadDavid').disabled = true;
     try {
       await unlock();
       for (const type of ['attempt', 'make', 'miss']) {
         let resp, cache; const key = location.origin + '/voice-cache/david-v1/' + type + '.mp3';
         try { cache = await caches.open('courtcast-david-voices-v1'); resp = await cache.match(key); } catch { }
-        if (!resp) { aStatus('Loading David · ' + type + '…'); resp = await fetch('/api/practice-voice', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-courtcast-code': code }, body: JSON.stringify({ event: type }) }); if (!resp.ok) { const d = await resp.json().catch(() => ({})); throw Error(d.error || 'Voice HTTP ' + resp.status); } try { await cache?.put(key, resp.clone()); } catch { } }
+        if (!resp) { aStatus('Loading David · ' + type + '…'); resp = await fetch('/api/practice-voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: type }) }); if (!resp.ok) { const d = await resp.json().catch(() => ({})); throw Error(d.error || 'Voice HTTP ' + resp.status); } try { await cache?.put(key, resp.clone()); } catch { } }
         await setClip(type, await resp.arrayBuffer(), true);
       }
       aStatus('David is ready · calls play instantly on makes and misses.');
