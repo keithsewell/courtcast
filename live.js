@@ -242,10 +242,12 @@
   fetch('/api/eleven-voices').then(r => r.json()).then(d => {
     if (!d.enabled || !d.voices?.length) return;
     const g = document.createElement('optgroup'); g.label = 'ElevenLabs (your account)';
-    for (const vv of d.voices) { const o = document.createElement('option'); o.value = 'el_' + vv.id; o.textContent = vv.name + (vv.desc ? ' — ' + vv.desc : ''); g.append(o); }
+    const paid = vv => vv.category === 'professional'; // library voices need a paid ElevenLabs plan for API use
+    for (const vv of [...d.voices].sort((a, b) => paid(a) - paid(b))) { const o = document.createElement('option'); o.value = 'el_' + vv.id; o.textContent = vv.name + (paid(vv) ? ' (needs paid ElevenLabs plan)' : ''); g.append(o); }
     $('announcer').prepend(g);
     let saved = null; try { saved = localStorage.getItem('courtcast-voice'); } catch { }
-    $('announcer').value = saved && [...$('announcer').options].some(o => o.value === saved) ? saved : 'el_' + d.voices[0].id;
+    const pref = d.voices.find(x => x.category !== 'professional' && /^Charlie/.test(x.name)) || d.voices.find(x => x.category !== 'professional') || d.voices[0];
+    $('announcer').value = saved && [...$('announcer').options].some(o => o.value === saved) ? saved : 'el_' + pref.id;
     ann.setVoice($('announcer').value);
   }).catch(() => { });
   $('announcer').onchange = () => { ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
