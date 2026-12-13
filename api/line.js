@@ -35,7 +35,7 @@ module.exports = async (req, res) => {
       const model = process.env.ELEVENLABS_MODEL || 'eleven_v3';
       let r = await tts(model, model === 'eleven_v3' ? tags[lines.mood(id)] + text : text);
       if (!r.ok && r.status !== 401 && r.status !== 429 && model === 'eleven_v3') r = await tts('eleven_multilingual_v2', text); // fall back to the stable model
-      if (!r.ok) { const d = await r.json().catch(() => ({})); return fail(res, 502, 'ElevenLabs HTTP ' + r.status + (d.detail?.status ? ' (' + d.detail.status + ')' : '')); }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); return fail(res, r.status === 429 ? 429 : 502, 'ElevenLabs HTTP ' + r.status + (d.detail?.status ? ' (' + d.detail.status + ')' : '')); }
       audio = Buffer.from(await r.arrayBuffer());
     } else {
       const preset = openaiVoices[v]; if (!preset) return fail(res, 400, 'Unknown voice');

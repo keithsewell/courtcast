@@ -6,6 +6,15 @@
   const ORDER = ['make', 'miss', 'nMake', 'nMiss', 'intro', 'nIntro', 'makeFirst', 'heat3', 'nHeat', 'cold3', 'nCold', 'breakCold', 'breakHot', 'heat5', 'cold5', 'heat8', 'heat10', 'shot', 'idle', 'nIdle'];
   const NAME_SHARE = 0.4; // how often to use the player's name when one is set
 
+  // Fetch with retries when the voice service says "too many at once" (ElevenLabs free plan allows ~2 at a time)
+  async function getAudio(url) {
+    for (let i = 0; ; i++) {
+      const r = await fetch(url);
+      if (r.status === 429 && i < 5) { await new Promise(res => setTimeout(res, 1200 + Math.random() * 1500 * (i + 1))); continue; }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw Error(d.error || 'HTTP ' + r.status); }
+      return r.arrayBuffer();
+    }
+  }
   class Announcer {
     constructor(getCtx, status) {
       this.getCtx = getCtx; this.status = status || (() => { }); this.voice = 'hype'; this.name = '';
@@ -18,8 +27,7 @@
     url(id) { return '/api/line?s=2&id=' + encodeURIComponent(id) + '&v=' + encodeURIComponent(this.voice) + (CourtCastLines.hasName(id) ? '&name=' + encodeURIComponent(this.name) : ''); }
     async load(id) {
       const k = this.key(id); if (this.buf.has(k)) return this.buf.get(k);
-      const r = await fetch(this.url(id)); if (!r.ok) { const d = await r.json().catch(() => ({})); throw Error(d.error || 'Voice HTTP ' + r.status); }
-      const b = await this.getCtx().decodeAudioData(await r.arrayBuffer());
+      const b = await this.getCtx().decodeAudioData(await getAudio(this.url(id)));
       const clip = { buffer: b, ...trim(b) }; this.buf.set(k, clip); return clip;
     }
     preload() {
@@ -28,7 +36,7 @@
       const ids = cats.flatMap(c => CourtCastLines.ids(c)).filter(id => !this.buf.has(this.key(id)));
       let done = 0, failed = 0, lastErr = ''; const total = ids.length, queue = ids.slice();
       const worker = async () => { while (queue.length) { const id = queue.shift(); try { await this.load(id); done++; } catch (e) { failed++; lastErr = e.message; } this.status(failed && !done ? 'Announcer problem: ' + lastErr : `Announcer: ${done}/${total} lines ready${failed ? ` (${failed} failed: ${lastErr})` : ''}`); } };
-      this.loading = Promise.all(Array.from({ length: 5 }, worker)).then(() => { if (!total) this.status('Announcer ready.'); });
+      this.loading = Promise.all(Array.from({ length: this.voice.startsWith('el_') ? 2 : 5 }, worker)).then(() => { if (!total) this.status('Announcer ready.'); });
       return this.loading;
     }
     ready(id) { return this.buf.has(this.key(id)); }
@@ -95,8 +103,7 @@
     constructor(getCtx) { this.getCtx = getCtx; this.on = true; this.buf = new Map(); this.loop = null; this.gain = null; this.available = null; this.recent = ''; }
     async load(id) {
       if (this.buf.has(id)) return this.buf.get(id);
-      const r = await fetch('/api/sfx?id=' + id); if (!r.ok) throw Error('sfx ' + r.status);
-      const b = await this.getCtx().decodeAudioData(await r.arrayBuffer()); this.buf.set(id, b); return b;
+      const b = await this.getCtx().decodeAudioData(await getAudio('/api/sfx?id=' + id)); this.buf.set(id, b); return b;
     }
     async preload() {
       if (this.available === false) return;

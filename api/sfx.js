@@ -17,7 +17,7 @@ module.exports = async (req, res) => {
   const key = process.env.ELEVENLABS_API_KEY; if (!key) return fail(503, 'Crowd sounds need ELEVENLABS_API_KEY in Vercel.');
   try {
     const r = await fetch('https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128', { method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ text: def[0], duration_seconds: def[1], prompt_influence: 0.5 }), signal: AbortSignal.timeout(30000) });
-    if (!r.ok) return fail(502, 'ElevenLabs sound HTTP ' + r.status);
+    if (!r.ok) return fail(r.status === 429 ? 429 : 502, 'ElevenLabs sound HTTP ' + r.status);
     res.setHeader('Content-Type', 'audio/mpeg'); res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
     return res.status(200).send(Buffer.from(await r.arrayBuffer()));
   } catch { return fail(502, 'Sound generation failed or timed out.'); }
