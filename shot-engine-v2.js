@@ -4,7 +4,7 @@
 (function (root) {
   class ShotEngineV2 {
     constructor(opts = {}) {
-      this.o = Object.assign({ ballConf: 0.3, ballNearHoopConf: 0.15, hoopConf: 0.45, upMargin: 0.1, shotTimeoutMs: 2200, cooldownMs: 700 }, opts);
+      this.o = Object.assign({ ballConf: 0.3, ballNearHoopConf: 0.15, hoopConf: 0.45, upMargin: 0.1, netDepth: 0.55, shotTimeoutMs: 2200, cooldownMs: 700 }, opts);
       this.reset();
     }
     reset() { this.hoop = null; this.balls = []; this.phase = 'idle'; this.upT = 0; this.cool = -1e9; this.lastAbove = null; }
@@ -54,6 +54,10 @@
         if (b && inUp(b)) { this.phase = 'up'; this.upT = t; this.lastAbove = { ...b, t }; ev.push({ type: 'shot', t }); }
         return ev;
       }
+      if (this.phase === 'in') {
+        if (!b) { if (t - this.inT > 700) finish('make', { why: 'hidden-in-net', xc: this.inXc }); return ev; }
+        return this._checkIn(b, t, R, ev, finish);
+      }
       // phase 'up'
       if (t - this.upT > this.o.shotTimeoutMs) { finish('miss', { why: 'timeout' }); return ev; }
       if (!b) return ev;
@@ -66,10 +70,20 @@
       const f = (R.top - A.y) / Math.max(1e-6, b.y - A.y), xc = A.x + f * (b.x - A.x);
       const inside = xc > R.x1 + 0.05 * R.w && xc < R.x2 - 0.05 * R.w;
       // Crossing the rim plane inside the rim is a make, even if the net then swings the ball out sideways.
-      if ((inside || aOnRim) && b.y < R.bot + 1.5 * R.h && Math.abs(b.x - R.cx) < 1.6 * R.w) { finish('make', { xc }); return ev; }
+      if ((inside || aOnRim) && b.y < R.bot + 1.5 * R.h && Math.abs(b.x - R.cx) < 1.6 * R.w) { this.phase = 'in'; this.inT = t; this.inXc = xc; return this._checkIn(b, t, R, ev, finish); }
       if (b.y > R.top + 0.25 * R.h) finish('miss', { why: inside ? 'below-outside' : 'crossed-outside', xc });
       return ev;
     }
   }
+  // Ball has entered the rim from above. Only call it once the ball is down in the net;
+  // if it pops back up or rolls out sideways at rim level, it is not a make (yet).
+  ShotEngineV2.prototype._checkIn = function (b, t, R, ev, finish) {
+    const deep = b.y > R.top + this.o.netDepth * R.h && Math.abs(b.x - R.cx) < 1.6 * R.w;
+    if (deep) { finish('make', { xc: this.inXc }); return ev; }
+    if (b.y < R.top - 0.2 * R.h) { this.phase = 'up'; this.lastAbove = { ...b, t }; return ev; } // rattled back up
+    if (Math.abs(b.x - R.cx) > 1.2 * R.w) { finish('miss', { why: 'rolled-out' }); return ev; }
+    if (t - this.inT > 1200) finish('miss', { why: 'stuck' });
+    return ev;
+  };
   root.ShotEngineV2 = ShotEngineV2; if (typeof module !== 'undefined') module.exports = ShotEngineV2;
 })(typeof window !== 'undefined' ? window : globalThis);
