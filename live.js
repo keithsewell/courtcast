@@ -1,0 +1,192 @@
+/* CourtCast Live Lab 0.8 — on-device ball/hoop detection + shot engine v2 + instant audio. */
+(() => {
+  const $ = id => document.getElementById(id);
+  const v = $('video'), overlay = $('overlay'), og = overlay.getContext('2d');
+  const ORT_BASE = window.ORT_BASE || 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+  const MODELS = { full: { url: 'models/ball-hoop-test-640.onnx', size: 640 }, fast: { url: 'models/ball-hoop-test-320.onnx', size: 320 } };
+  const sessions = {}; let backend = '', fastLoading = null;
+  let stream = null, fileUrl = null, running = false, busy = false, runId = 0;
+  let engine = new ShotEngineV2(), lastDets = [], trail = [], history = [];
+  let nFrames = 0, infMs = 0, lastPerf = 0, fpsCount = 0, fpsT = 0, fps = 0, hoopFull = null, frameNo = 0;
+  let audioCtx = null, clips = new Map(), muted = false, source = null;
+  const state = t => $('state').textContent = t, perf = t => $('perf').textContent = t, aStatus = t => $('audioStatus').textContent = t;
+
+  // ---------- Model ----------
+  async function loadModels() {
+    ort.env.wasm.wasmPaths = ORT_BASE;
+    ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 2);
+    const tries = (('gpu' in navigator) && !window.FORCE_WASM) ? [['webgpu'], ['wasm']] : [['wasm']];
+    for (const ep of tries) {
+      try {
+        sessions.full = await ort.InferenceSession.create(MODELS.full.url, { executionProviders: ep, graphOptimizationLevel: 'all' });
+        backend = ep[0]; break;
+      } catch (e) { console.warn('Backend failed', ep, e); }
+    }
+    if (!backend) { state('MODEL FAILED'); perf('Could not load the detection model on this browser.'); return; }
+    // Warm up so the first real frame isn't slow
+    await sessions.full.run({ [sessions.full.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * 640 * 640), [1, 3, 640, 640]) });
+    state('READY · ' + backend.toUpperCase()); $('start').disabled = false;
+  }
+
+  const prep = document.createElement('canvas'), pg = prep.getContext('2d', { willReadFrequently: true });
+  // Run the model on a region (sx,sy,sw,sh) of the video. Returns detections in video pixels.
+  async function detect(kind, sx, sy, sw, sh) {
+    const S = MODELS[kind].size, sess = sessions[kind];
+    prep.width = S; prep.height = S;
+    const r = S / Math.max(sw, sh), dw = Math.round(sw * r), dh = Math.round(sh * r);
+    pg.fillStyle = 'rgb(114,114,114)'; pg.fillRect(0, 0, S, S);
+    pg.drawImage(v, sx, sy, sw, sh, 0, 0, dw, dh);
+    const px = pg.getImageData(0, 0, S, S).data, n = S * S, f = new Float32Array(3 * n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) { f[i] = px[j] / 255; f[i + n] = px[j + 1] / 255; f[i + 2 * n] = px[j + 2] / 255; }
+    const t0 = performance.now();
+    const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, S, S]) });
+    infMs = infMs * 0.8 + (performance.now() - t0) * 0.2;
+    const o = out[sess.outputNames[0]], d = o.data, A = o.dims[2], nc = o.dims[1] - 4;
+    const dets = [];
+    for (let c = 0; c < nc; c++) {
+      const cand = [];
+      for (let a = 0; a < A; a++) { const sc = d[(4 + c) * A + a]; if (sc > 0.15) cand.push({ cls: c, conf: sc, x: d[a], y: d[A + a], w: d[2 * A + a], h: d[3 * A + a] }); }
+      cand.sort((p, q) => q.conf - p.conf);
+      const keep = [];
+      for (const b of cand) { if (keep.length >= 3) break; if (keep.every(k => iou(k, b) < 0.5)) keep.push(b); }
+      for (const b of keep) dets.push({ cls: c, conf: b.conf, x: sx + b.x / r, y: sy + b.y / r, w: b.w / r, h: b.h / r });
+    }
+    return dets;
+  }
+  function iou(a, b) {
+    const x1 = Math.max(a.x - a.w / 2, b.x - b.w / 2), y1 = Math.max(a.y - a.h / 2, b.y - b.h / 2), x2 = Math.min(a.x + a.w / 2, b.x + b.w / 2), y2 = Math.min(a.y + a.h / 2, b.y + b.h / 2);
+    const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / (a.w * a.h + b.w * b.h - i + 1e-6);
+  }
+
+  // ---------- Frame loop ----------
+  async function processFrame(token) {
+    if (!running || token !== runId || busy || v.readyState < 2) return;
+    busy = true; const tFrame = performance.now();
+    try {
+      const W = v.videoWidth, H = v.videoHeight;
+      let dets;
+      if ($('fast').checked && !sessions.fast && !fastLoading) { fastLoading = ort.InferenceSession.create(MODELS.fast.url, { executionProviders: [backend], graphOptimizationLevel: 'all' }).then(x => sessions.fast = x).catch(e => console.warn(e)); }
+      const useFast = $('fast').checked && sessions.fast && hoopFull && frameNo % 30 !== 0;
+      if (useFast) {
+        const side = Math.min(W, H, Math.max(320, Math.round(Math.max(9 * hoopFull.w, 8 * hoopFull.h))));
+        const x0 = Math.max(0, Math.min(W - side, hoopFull.x - side / 2)), y0 = Math.max(0, Math.min(H - side, hoopFull.y - 0.6 * side));
+        dets = await detect('fast', x0, y0, side, side);
+      } else dets = await detect('full', 0, 0, W, H);
+      if (token !== runId) return;
+      const hoop = dets.filter(d => d.cls === 1 && d.conf > 0.45).sort((a, b) => b.conf - a.conf)[0];
+      if (hoop) hoopFull = hoop;
+      frameNo++;
+      // Use the video's own clock for files so timing stays true even if we skip frames
+      const t = stream ? tFrame : v.currentTime * 1000;
+      for (const e of engine.update(dets, t)) onEvent(e, tFrame);
+      lastDets = dets;
+      const ball = dets.filter(d => d.cls === 0).sort((a, b) => b.conf - a.conf)[0];
+      if (ball && ball.conf > 0.25) { trail.push(ball); if (trail.length > 14) trail.shift(); } else if (frameNo % 3 === 0) trail.shift();
+      nFrames++; fpsCount++;
+      const now = performance.now();
+      if (now - fpsT > 1000) { fps = fpsCount * 1000 / (now - fpsT); fpsCount = 0; fpsT = now; }
+      if (now - lastPerf > 250) { draw(); perf(`${backend.toUpperCase()} · ${$('fast').checked ? 'fast' : 'full'} mode · ${Math.round(infMs)} ms per frame · ${fps.toFixed(0)} frames/sec analyzed · hoop ${engine.hoop ? 'locked' : 'searching…'}`); state(engine.hoop ? 'LIVE · HOOP LOCKED' : 'LIVE · FINDING HOOP'); lastPerf = now; }
+      else draw();
+    } catch (e) { console.error(e); state('ERROR'); perf(e.message); }
+    finally { busy = false; }
+  }
+  function schedule(token) {
+    if (!running || token !== runId) return;
+    const next = () => { processFrame(token).then(() => schedule(token)); };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(next); else requestAnimationFrame(next);
+  }
+
+  // ---------- Events, scoreboard ----------
+  function onEvent(e, tFrame) {
+    if (e.type === 'shot') { $('call').textContent = 'Shot goes up…'; if ($('callShots').checked) play('attempt', tFrame); return; }
+    history.push({ type: e.type, src: 'auto', time: new Date().toLocaleTimeString() });
+    $('call').textContent = e.type === 'make' ? 'BANG! Count it!' : 'No good!';
+    $('call').style.color = e.type === 'make' ? '#c5ff4a' : '#ff8a7a';
+    play(e.type, tFrame); render();
+  }
+  function render() {
+    const m = history.filter(h => h.type === 'make').length, x = history.filter(h => h.type === 'miss').length;
+    $('makes').textContent = m; $('misses').textContent = x; $('pct').textContent = m + x ? Math.round(100 * m / (m + x)) + '%' : '–'; $('pts').textContent = 2 * m;
+    $('log').replaceChildren(...history.slice(-15).reverse().map(h => { const d = document.createElement('div'); d.textContent = `${h.time} · ${h.type.toUpperCase()}${h.src === 'fixed' ? ' (corrected)' : ''}`; return d; }));
+  }
+  const fix = type => { const last = history[history.length - 1]; if (last && last.type !== type) { last.type = type; last.src = 'fixed'; } else history.push({ type, src: 'fixed', time: new Date().toLocaleTimeString() }); render(); };
+  $('fixMake').onclick = () => fix('make'); $('fixMiss').onclick = () => fix('miss');
+  $('undo').onclick = () => { history.pop(); render(); }; $('reset').onclick = () => { history = []; engine.reset(); render(); $('call').textContent = 'Ready.'; $('call').style.color = ''; };
+
+  // ---------- Overlay ----------
+  function draw() {
+    const r = overlay.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1);
+    const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
+    if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; }
+    og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, W, H); if (!v.videoWidth) return;
+    og.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const s = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), ox = (r.width - v.videoWidth * s) / 2, oy = (r.height - v.videoHeight * s) / 2;
+    const X = x => ox + x * s, Y = y => oy + y * s;
+    const R = engine.rim();
+    if (R) { og.strokeStyle = '#c5ff4a'; og.lineWidth = 2; og.strokeRect(X(R.x1), Y(R.top), R.w * s, R.h * s); og.beginPath(); og.moveTo(X(R.x1), Y(R.top)); og.lineTo(X(R.x2), Y(R.top)); og.lineWidth = 3; og.stroke(); }
+    og.strokeStyle = 'rgba(255,157,67,.7)'; og.lineWidth = 2; og.beginPath(); trail.forEach((p, i) => i ? og.lineTo(X(p.x), Y(p.y)) : og.moveTo(X(p.x), Y(p.y))); og.stroke();
+    const b = trail[trail.length - 1]; if (b) { og.strokeStyle = '#ff9d43'; og.lineWidth = 2.5; og.beginPath(); og.arc(X(b.x), Y(b.y), Math.max(6, b.w * s / 2), 0, 7); og.stroke(); }
+  }
+  window.addEventListener('resize', draw);
+
+  // ---------- Camera / video ----------
+  function stopAll() {
+    runId++; running = false; engine.reset(); trail = []; hoopFull = null; frameNo = 0;
+    stream?.getTracks().forEach(t => t.stop()); stream = null; v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
+    if (fileUrl) URL.revokeObjectURL(fileUrl); fileUrl = null; draw(); if (backend) state('READY · ' + backend.toUpperCase());
+  }
+  $('camera').onclick = async () => {
+    stopAll();
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false }); v.srcObject = stream; await v.play(); perf('Camera on. Get the hoop in view, then press Start.'); }
+    catch (e) { perf('Camera unavailable: ' + e.message); }
+  };
+  $('fileButton').onclick = () => $('file').click();
+  $('file').onchange = e => { const f = e.target.files[0]; if (!f) return; stopAll(); fileUrl = URL.createObjectURL(f); v.src = fileUrl; v.load(); perf('Video loaded. Press Start.'); };
+  v.onloadeddata = draw; v.onended = () => { running = false; state('VIDEO DONE'); };
+  $('start').onclick = async () => {
+    if (!v.videoWidth) { perf('Turn on the camera or load a video first.'); return; }
+    unlock().catch(() => { }); if (clips.size === 0 && $('code').value.trim()) $('loadDavid').click();
+    const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; fpsT = performance.now();
+    const rate = parseFloat(new URLSearchParams(location.search).get('rate')); if (!stream && rate > 0 && rate <= 1) v.playbackRate = rate; // ?rate=0.5 analyzes uploaded video in slow motion on slow devices
+    await v.play().catch(() => { }); state('LIVE'); schedule(token);
+  };
+  $('stop').onclick = () => { stopAll(); perf('Stopped.'); };
+
+  // ---------- Audio (instant local playback of preloaded clips) ----------
+  async function unlock() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state !== 'running') await audioCtx.resume(); }
+  function play(type, tFrame = performance.now()) {
+    if (muted || !audioCtx || audioCtx.state !== 'running' || !clips.has(type)) return;
+    if (source) { try { source.stop(); } catch { } }
+    const c = clips.get(type), node = audioCtx.createBufferSource(); node.buffer = c.buffer; node.connect(audioCtx.destination); node.start(0, c.offset, c.duration); source = node;
+    aStatus(`Playing ${type} · ${Math.round(performance.now() - tFrame)} ms from camera frame to audio`);
+  }
+  async function setClip(type, bytes, skipIntro = false) {
+    const b = await audioCtx.decodeAudioData(bytes); let first = b.length, last = 0;
+    for (let ch = 0; ch < b.numberOfChannels; ch++) { const a = b.getChannelData(ch); let pk = 0; for (let i = 0; i < a.length; i++) pk = Math.max(pk, Math.abs(a[i])); const g = Math.max(.006, pk * .018); for (let i = 0; i < a.length; i++) if (Math.abs(a[i]) > g) { first = Math.min(first, i); break; } for (let i = a.length - 1; i >= 0; i--) if (Math.abs(a[i]) > g) { last = Math.max(last, i); break; } }
+    let off = first < last ? Math.max(0, first / b.sampleRate - .025) : 0, end = first < last ? Math.min(b.duration, last / b.sampleRate + .06) : b.duration;
+    if (skipIntro && type === 'make' && b.duration > 1.6) off = Math.max(off, 1.06); // matches the old lab's trim of the stored David clip
+    if (end - off < .15) { off = 0; end = b.duration; }
+    clips.set(type, { buffer: b, offset: off, duration: end - off });
+  }
+  $('loadDavid').onclick = async () => {
+    const code = $('code').value.trim(); if (!code) { aStatus('Enter the beta code first.'); return; }
+    $('loadDavid').disabled = true;
+    try {
+      await unlock();
+      for (const type of ['attempt', 'make', 'miss']) {
+        let resp, cache; const key = location.origin + '/voice-cache/david-v1/' + type + '.mp3';
+        try { cache = await caches.open('courtcast-david-voices-v1'); resp = await cache.match(key); } catch { }
+        if (!resp) { aStatus('Loading David · ' + type + '…'); resp = await fetch('/api/practice-voice', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-courtcast-code': code }, body: JSON.stringify({ event: type }) }); if (!resp.ok) { const d = await resp.json().catch(() => ({})); throw Error(d.error || 'Voice HTTP ' + resp.status); } try { await cache?.put(key, resp.clone()); } catch { } }
+        await setClip(type, await resp.arrayBuffer(), true);
+      }
+      aStatus('David is ready · calls play instantly on makes and misses.');
+    } catch (e) { aStatus(e.message); } finally { $('loadDavid').disabled = false; }
+  };
+  for (const type of ['attempt', 'make', 'miss']) $(type + 'File').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await unlock(); await setClip(type, await f.arrayBuffer()); aStatus(type + ' clip ready.'); } catch (err) { aStatus(err.message); } };
+  document.querySelectorAll('[data-preview]').forEach(b => b.onclick = async () => { await unlock(); if (!clips.has(b.dataset.preview)) { aStatus('Load this clip first.'); return; } play(b.dataset.preview); });
+  $('mute').onclick = () => { muted = !muted; $('mute').textContent = muted ? 'Unmute' : 'Mute'; if (muted && source) try { source.stop(); } catch { } };
+
+  // Test hook for automated checks
+  window.__courtcast = { get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
+  loadModels();
+})();
