@@ -54,7 +54,7 @@
     }
     playId(id, interrupt) {
       const ctx = this.getCtx(), clip = id && this.buf.get(this.key(id));
-      if (!clip || this.muted || !ctx || ctx.state !== 'running') return null;
+      if (!clip || this.muted || !ctx) return null; if (ctx.state !== 'running') ctx.resume().catch(() => { }); // iOS can pause audio; wake it and play anyway
       if (interrupt && this.src) { try { this.src.onended = null; this.src.stop(); } catch { } this.src = null; }
       if (this.src) return null;
       const n = ctx.createBufferSource(); n.buffer = clip.buffer; n.connect(ctx.destination); n.start(0, clip.offset, clip.duration);

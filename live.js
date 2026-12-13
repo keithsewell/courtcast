@@ -199,9 +199,23 @@
   $('stop').onclick = () => { stopAll(); perf('Stopped.'); };
 
   // ---------- Audio (instant local playback of preloaded clips) ----------
-  async function unlock() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state !== 'running') await audioCtx.resume(); }
+  // iPhone audio: 'playback' session = sound plays even with the ring/silent switch on silent (Safari 16.4+).
+  // A silent blip inside the tap unlocks the audio engine; if iOS later pauses it, wake it back up.
+  async function unlock() {
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { }
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.onstatechange = () => { showSound(); if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') audioCtx.resume().catch(() => { }); };
+    }
+    try { const b = audioCtx.createBuffer(1, 1, 22050), n = audioCtx.createBufferSource(); n.buffer = b; n.connect(audioCtx.destination); n.start(0); } catch { }
+    if (audioCtx.state !== 'running') await audioCtx.resume();
+    showSound();
+  }
+  function showSound() { const el = $('soundState'); if (!el) return; const st = audioCtx ? audioCtx.state : 'off'; el.textContent = st === 'running' ? 'SOUND ON' : 'SOUND OFF — TAP TEST VOICE'; el.style.color = st === 'running' ? '#c5ff4a' : '#ff8a7a'; }
+  window.__wakeAudio = () => { if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => { }); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) window.__wakeAudio(); });
   function play(type, tFrame = performance.now()) {
-    if (muted || !audioCtx || audioCtx.state !== 'running' || !clips.has(type)) return;
+    if (muted || !audioCtx || !clips.has(type)) return; if (audioCtx.state !== 'running') audioCtx.resume().catch(() => { });
     if (source) { try { source.stop(); } catch { } }
     const c = clips.get(type), node = audioCtx.createBufferSource(); node.buffer = c.buffer; node.connect(audioCtx.destination); node.start(0, c.offset, c.duration); source = node;
     aStatus(`Playing ${type} · ${Math.round(performance.now() - tFrame)} ms from camera frame to audio`);
