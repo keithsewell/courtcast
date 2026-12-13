@@ -26,7 +26,7 @@
     for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = 0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2];
     if (!dark.bg) { dark.bg = g; return []; }
     const bg = dark.bg;
-    for (let i = 0; i < n; i++) { mask[i] = (bg[i] - g[i] > 35 && g[i] < 90) ? 1 : 0; if (!mask[i]) bg[i] += 0.05 * (g[i] - bg[i]); }
+    for (let i = 0; i < n; i++) { mask[i] = (bg[i] - g[i] > 35 && g[i] < 90) ? 1 : 0; bg[i] += (mask[i] ? 0.015 : 0.05) * (g[i] - bg[i]); } // dark things that stop moving fade into the background
     const minD = 0.15 * h.w * sc, maxD = 0.8 * h.w * sc, q = new Int32Array(n), out = [];
     for (let i = 0; i < n; i++) {
       if (!mask[i]) continue;
@@ -36,12 +36,14 @@
         if (y > 0 && mask[k - w]) { mask[k - w] = 0; q[tail++] = k - w; } if (y < hh - 1 && mask[k + w]) { mask[k + w] = 0; q[tail++] = k + w; } }
       const bw = mxx - mnx + 1, bh = mxy - mny + 1, d = Math.max(bw, bh);
       if (d < minD || d > maxD || bw / bh < 0.5 || bw / bh > 2 || tail / (bw * bh) < 0.45) continue;
-      out.push({ cls: 0, conf: 0.9, x: R.x + (sx / tail) / sc, y: R.y + (sy / tail) / sc, w: bw / sc, h: bh / sc });
+      out.push({ cls: 0, conf: Math.max(0.35, 0.9 - 1.2 * Math.abs(d / sc / h.w - 0.45)), x: R.x + (sx / tail) / sc, y: R.y + (sy / tail) / sc, w: bw / sc, h: bh / sc });
     }
     return out;
   }
   let hoopBusy = false, pendingHoop = null;
-  let audioCtx = null, clips = new Map(), muted = false, source = null;
+  let audioCtx = null, clips = new Map(), muted = false, source = null, run = 0;
+  const ann = new CourtCastAnnouncer(() => audioCtx, t => aStatus(t));
+  const annOn = () => $('announcer').value !== 'david';
   const state = t => $('state').textContent = t, perf = t => $('perf').textContent = t, aStatus = t => $('audioStatus').textContent = t;
 
   // ---------- Model ----------
@@ -100,7 +102,7 @@
       let dets;
       if ($('ballMode').value === 'dark') {
         // Model finds the hoop now and then (in the background); motion tracking follows the dark ball every frame.
-        if ((!hoopFull || frameNo % 15 === 0) && !hoopBusy) { hoopBusy = true; detect('full', 0, 0, W, H).then(md => { const hp = md.filter(d => d.cls === 1 && d.conf > 0.45).sort((a, b) => b.conf - a.conf)[0]; if (hp) { hoopFull = hp; pendingHoop = hp; } }).catch(e => console.warn(e)).finally(() => hoopBusy = false); }
+        if ((!hoopFull || (frameNo % 90 === 0 && engine.phase === 'idle' && engine.balls.length === 0)) && !hoopBusy) { hoopBusy = true; detect('full', 0, 0, W, H).then(md => { const hp = md.filter(d => d.cls === 1 && d.conf > 0.45).sort((a, b) => b.conf - a.conf)[0]; if (hp) { hoopFull = hp; pendingHoop = hp; } }).catch(e => console.warn(e)).finally(() => hoopBusy = false); }
         dets = hoopFull ? darkDetect(hoopFull) : [];
         if (pendingHoop) { dets.push({ ...pendingHoop }); pendingHoop = null; }
       } else {
@@ -120,6 +122,7 @@
       const t = stream ? tFrame : v.currentTime * 1000;
       for (const e of engine.update(dets, t)) onEvent(e, tFrame);
       lastDets = dets;
+      if (annOn()) ann.tick(engine.phase === 'idle');
       const ball = dets.filter(d => d.cls === 0).sort((a, b) => b.conf - a.conf)[0];
       if (ball && ball.conf > 0.25) { trail.push(ball); if (trail.length > 14) trail.shift(); } else if (frameNo % 3 === 0) trail.shift();
       nFrames++; fpsCount++;
@@ -138,11 +141,14 @@
 
   // ---------- Events, scoreboard ----------
   function onEvent(e, tFrame) {
-    if (e.type === 'shot') { $('call').textContent = 'Shot goes up…'; if ($('callShots').checked) play('attempt', tFrame); return; }
+    if (e.type === 'shot') { $('call').textContent = 'Shot goes up…'; if ($('callShots').checked) annOn() ? ann.shot() : play('attempt', tFrame); return; }
     history.push({ type: e.type, src: 'auto', time: new Date().toLocaleTimeString() });
     $('call').textContent = e.type === 'make' ? 'BANG! Count it!' : 'No good!';
     $('call').style.color = e.type === 'make' ? '#c5ff4a' : '#ff8a7a';
-    play(e.type, tFrame); render();
+    const prevRun = run; run = e.type === 'make' ? (run > 0 ? run + 1 : 1) : (run < 0 ? run - 1 : -1);
+    render();
+    const makes = history.filter(h => h.type === 'make').length, attempts = history.filter(h => h.type === 'make' || h.type === 'miss').length;
+    if (annOn()) ann.result(e.type, { makes, attempts, run, prevRun }); else play(e.type, tFrame);
   }
   function render() {
     const m = history.filter(h => h.type === 'make').length, x = history.filter(h => h.type === 'miss').length;
@@ -151,7 +157,7 @@
   }
   const fix = type => { const last = history[history.length - 1]; if (last && last.type !== type) { last.type = type; last.src = 'fixed'; } else history.push({ type, src: 'fixed', time: new Date().toLocaleTimeString() }); render(); };
   $('fixMake').onclick = () => fix('make'); $('fixMiss').onclick = () => fix('miss');
-  $('undo').onclick = () => { history.pop(); render(); }; $('reset').onclick = () => { history = []; engine.reset(); render(); $('call').textContent = 'Ready.'; $('call').style.color = ''; };
+  $('undo').onclick = () => { history.pop(); render(); }; $('reset').onclick = () => { history = []; run = 0; engine.reset(); render(); $('call').textContent = 'Ready.'; $('call').style.color = ''; };
 
   // ---------- Overlay ----------
   function draw() {
@@ -171,7 +177,7 @@
 
   // ---------- Camera / video ----------
   function stopAll() {
-    runId++; running = false; engine.reset(); trail = []; hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null;
+    runId++; running = false; ann.stop(); run = 0; engine.reset(); trail = []; hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null;
     stream?.getTracks().forEach(t => t.stop()); stream = null; v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
     if (fileUrl) URL.revokeObjectURL(fileUrl); fileUrl = null; draw(); if (backend) state('READY · ' + backend.toUpperCase());
   }
@@ -185,7 +191,7 @@
   v.onloadeddata = draw; v.onended = () => { running = false; state('VIDEO DONE'); };
   $('start').onclick = async () => {
     if (!v.videoWidth) { perf('Turn on the camera or load a video first.'); return; }
-    unlock().catch(() => { }); if (clips.size === 0) $('loadDavid').click();
+    await unlock().catch(() => { }); if (annOn()) { ann.setVoice($('announcer').value); ann.chatter = $('chatter').checked; ann.lastSpeech = performance.now(); ann.nextIdle = 15000; const iid = 'intro_' + Math.floor(Math.random() * 3); ann.load(iid).then(() => { if (!history.length && running) ann.playId(iid, false); }).catch(() => { }); ann.preload(); } else if (clips.size === 0) $('loadDavid').click();
     const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null; fpsT = performance.now();
     const rate = parseFloat(new URLSearchParams(location.search).get('rate')); if (!stream && rate > 0 && rate <= 1) v.playbackRate = rate; // ?rate=0.5 analyzes uploaded video in slow motion on slow devices
     await v.play().catch(() => { }); state('LIVE'); schedule(token);
@@ -209,6 +215,7 @@
     clips.set(type, { buffer: b, offset: off, duration: end - off });
   }
   $('loadDavid').onclick = async () => {
+    if (annOn()) { await unlock().catch(() => { }); ann.setVoice($('announcer').value); ann.preload(); return; }
     if ($('loadDavid').disabled) return; $('loadDavid').disabled = true;
     try {
       await unlock();
@@ -223,11 +230,15 @@
   };
   for (const type of ['attempt', 'make', 'miss']) $(type + 'File').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { await unlock(); await setClip(type, await f.arrayBuffer()); aStatus(type + ' clip ready.'); } catch (err) { aStatus(err.message); } };
   document.querySelectorAll('[data-preview]').forEach(b => b.onclick = async () => { await unlock(); if (!clips.has(b.dataset.preview)) { aStatus('Load this clip first.'); return; } play(b.dataset.preview); });
-  $('mute').onclick = () => { muted = !muted; $('mute').textContent = muted ? 'Unmute' : 'Mute'; if (muted && source) try { source.stop(); } catch { } };
+  $('mute').onclick = () => { muted = !muted; ann.muted = muted; if (muted) ann.stop(); $('mute').textContent = muted ? 'Unmute' : 'Mute'; if (muted && source) try { source.stop(); } catch { } };
 
   try { const m = localStorage.getItem('courtcast-ball'); if (m) $('ballMode').value = m; } catch { }
   $('ballMode').onchange = () => { try { localStorage.setItem('courtcast-ball', $('ballMode').value); } catch { } engine.reset(); dark.region = null; dark.bg = null; hoopFull = null; };
+  $('chatter').onchange = () => { ann.chatter = $('chatter').checked; };
+  $('announcer').onchange = () => { ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
+  try { const vv = localStorage.getItem('courtcast-voice'); if (vv) $('announcer').value = vv; } catch { }
+  $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); aStatus('Loading voice…'); await ann.load('make_0').catch(e => aStatus(e.message)); ann.preload(); ann.say('make', [{ cat: 'heat3' }]); };
   // Test hook for automated checks
-  window.__courtcast = { get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
+  window.__courtcast = { ann, get engine() { return engine; }, get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
   loadModels();
 })();

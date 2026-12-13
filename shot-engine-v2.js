@@ -7,7 +7,7 @@
       this.o = Object.assign({ ballConf: 0.3, ballNearHoopConf: 0.15, hoopConf: 0.45, upMargin: 0.1, netDepth: 0.55, shotTimeoutMs: 2200, cooldownMs: 700 }, opts);
       this.reset();
     }
-    reset() { this.hoop = null; this.balls = []; this.phase = 'idle'; this.upT = 0; this.cool = -1e9; this.lastAbove = null; }
+    reset() { this.jumpRejects = 0; this.hoop = null; this.balls = []; this.phase = 'idle'; this.upT = 0; this.cool = -1e9; this.lastAbove = null; }
 
     // Smoothed hoop: median-ish exponential filter that ignores jumps
     _updHoop(h) {
@@ -24,15 +24,17 @@
     _pickBall(cands, t) {
       const R = this.rim(); if (!cands.length) return null;
       const last = this.balls[this.balls.length - 1];
-      let best = null, bestS = -1e9;
+      let best = null, bestS = -1e9, rejected = false;
       for (const b of cands) {
         const near = R && Math.abs(b.x - R.cx) < 1.2 * R.w && b.y > R.top - 1.2 * R.h && b.y < R.bot + 0.3 * R.h;
         if (b.conf < (near ? this.o.ballNearHoopConf : this.o.ballConf)) continue;
         if (b.w > 1.4 * b.h || b.h > 1.4 * b.w) continue;
         let s = b.conf;
-        if (last && t - last.t < 300) { const d = Math.hypot(b.x - last.x, b.y - last.y) / Math.max(8, last.w); if (d > 6) continue; s -= d * 0.03; }
+        if (last && t - last.t < 300 && this.jumpRejects < 2) { const d = Math.hypot(b.x - last.x, b.y - last.y) / Math.max(8, last.w); if (d > 6) { rejected = true; continue; } s -= d * 0.03; }
         if (s > bestS) { bestS = s; best = b; }
       }
+      // If the only candidates keep "jumping" away from the last one, the last lock was probably wrong: let go.
+      this.jumpRejects = best ? 0 : rejected ? (this.jumpRejects || 0) + 1 : 0;
       return best;
     }
 
@@ -69,19 +71,21 @@
       const aOnRim = A.x > R.x1 && A.x < R.x2 && A.y > R.top - 0.9 * R.h;
       const f = (R.top - A.y) / Math.max(1e-6, b.y - A.y), xc = A.x + f * (b.x - A.x);
       const inside = xc > R.x1 + 0.05 * R.w && xc < R.x2 - 0.05 * R.w;
-      // Crossing the rim plane inside the rim is a make, even if the net then swings the ball out sideways.
-      if ((inside || aOnRim) && b.y < R.bot + 1.5 * R.h && Math.abs(b.x - R.cx) < 1.6 * R.w) { this.phase = 'in'; this.inT = t; this.inXc = xc; return this._checkIn(b, t, R, ev, finish); }
-      if (b.y > R.top + 0.25 * R.h) finish('miss', { why: inside ? 'below-outside' : 'crossed-outside', xc });
+      // Ball reached rim level. If it crossed inside the rim or is still over the rim, decide by where it goes next:
+      // straight down into the net = make, kicked away sideways = miss.
+      const overRim = b.x > R.x1 - 0.1 * R.w && b.x < R.x2 + 0.1 * R.w;
+      if ((inside || aOnRim || overRim) && b.y < R.bot + 1.5 * R.h) { this.phase = 'in'; this.inT = t; this.inXc = xc; return this._checkIn(b, t, R, ev, finish); }
+      if (b.y > R.top + 0.25 * R.h) finish('miss', { why: 'crossed-outside', xc });
       return ev;
     }
   }
   // Ball has entered the rim from above. Only call it once the ball is down in the net;
   // if it pops back up or rolls out sideways at rim level, it is not a make (yet).
   ShotEngineV2.prototype._checkIn = function (b, t, R, ev, finish) {
-    const deep = b.y > R.top + this.o.netDepth * R.h && Math.abs(b.x - R.cx) < 1.6 * R.w;
-    if (deep) { finish('make', { xc: this.inXc }); return ev; }
-    if (b.y < R.top - 0.2 * R.h) { this.phase = 'up'; this.lastAbove = { ...b, t }; return ev; } // rattled back up
-    if (Math.abs(b.x - R.cx) > 1.2 * R.w) { finish('miss', { why: 'rolled-out' }); return ev; }
+    const dx = Math.abs(b.x - R.cx);
+    if (b.y > R.top + this.o.netDepth * R.h) { finish(dx < 0.8 * R.w ? 'make' : 'miss', { why: dx < 0.8 * R.w ? 'in-net' : 'fell-outside', xc: this.inXc }); return ev; }
+    if (b.y < R.top - 0.2 * R.h) { this.phase = 'up'; this.lastAbove = { ...b, t }; return ev; } // bounced back up off the rim
+    if (dx > 1.0 * R.w) { finish('miss', { why: 'kicked-out' }); return ev; }
     if (t - this.inT > 1200) finish('miss', { why: 'stuck' });
     return ev;
   };
