@@ -1,33 +1,38 @@
-/* CourtCast local shot-state engine. Input coordinates are normalized to the calibrated rim width. */
+/* Conservative 2-D rim-crossing estimator. Coordinates in rim widths, y positive down. */
 (function(root){
 class ShotEngine{
-constructor(){this.reset()}
-reset(){this.prev=null;this.shot=null;this.cooldown=-Infinity;this.lastSeen=-Infinity}
-update(p,t){
- const events=[];
- if(this.shot&&t-this.shot.start>1500){events.push('uncertain');this.shot=null;this.cooldown=t+250}
- if(!p){if(this.shot&&t-this.lastSeen>260){events.push('uncertain');this.shot=null;this.cooldown=t+250}if(t-this.lastSeen>240)this.prev=null;return events}
- const prev=this.prev;this.prev={...p,t};this.lastSeen=t;
- if(!prev||t-prev.t>240||t<=prev.t){return events}
- const dt=(t-prev.t)/1000,dy=p.y-prev.y,dx=p.x-prev.x;
- if(Math.hypot(dx,dy)>Math.max(.40,14*dt)){if(this.shot){events.push('uncertain');this.shot=null;this.cooldown=t+250}return events}
- if(!this.shot&&t>=this.cooldown&&prev.y<-.23&&p.y<-.10&&Math.abs(p.x)<.9&&dy>0.012){
- this.shot={start:t,above:2,crossed:false,below:0};return ['attempt']}
- const s=this.shot;if(!s)return events;
- if(p.y<-.10&&dy>0&&Math.abs(p.x)<.9)s.above++;
- if(!s.crossed&&prev.y<0&&p.y>=0&&s.above>=2&&dy>0){
- const crossing=prev.x+(p.x-prev.x)*(-prev.y)/(p.y-prev.y);
- if(Math.abs(crossing)>.38){this.shot=null;this.cooldown=t+450;return ['miss']}
- s.crossed=true;s.crossTime=t;
+ constructor(){this.reset()}
+ reset(){this.prev=null;this.path=[];this.cross=null;this.cooldown=-Infinity}
+ update(p,t){
+  const events=[];const finish=(event)=>{this.cross=null;this.path=[];this.cooldown=t+550;events.push(event)};
+  if(this.cross&&t-this.cross.t>220)finish('uncertain');
+  if(!p){if(this.prev&&t-this.prev.t>150){this.prev=null;this.path=[];if(this.cross)finish('uncertain')}return events}
+  if(!Number.isFinite(p.x)||!Number.isFinite(p.y))return events;
+  const old=this.prev;this.prev={...p,t};
+  if(t<this.cooldown)return events;
+  if(!old||t-old.t>150||t<=old.t){this.path=[this.prev];return events}
+  const dt=(t-old.t)/1000,dx=p.x-old.x,dy=p.y-old.y;
+  const badSize=p.size&&old.size&&(p.size/old.size>1.8||old.size/p.size>1.8);
+  if(badSize||Math.hypot(dx,dy)>Math.max(.23,12*dt)){
+   if(this.cross)finish('uncertain');this.path=[this.prev];return events
+  }
+  this.path.push(this.prev);this.path=this.path.filter(q=>t-q.t<=400).slice(-12);
+  if(this.cross){
+   if(dy<-.07||Math.abs(p.x)>.47){finish('uncertain');return events}
+   // Require another observation moving below the rim, not a single guessed crossing.
+   if(dy>.015&&p.y>=.19&&p.y<=1.15&&Math.abs(p.x)<=.38){finish('make')}
+   return events
+  }
+  if(old.y<0&&p.y>=0&&dy>.025){
+   const x=old.x+(p.x-old.x)*(-old.y)/dy;
+   const above=this.path.slice(0,-1).filter(q=>q.y<-.09&&Math.abs(q.x)<1.05);
+   const first=above[0],last=above[above.length-1];
+   const consistent=above.length>=2&&first.y<-.27&&last.y-first.y>.06&&t-first.t<=360;
+   if(consistent&&Math.abs(x)<=.33&&Math.abs(p.x)<=.43){this.cross={t};}
+   else if(consistent){finish('uncertain')}
+  }
+  return events
  }
- if(s.crossed){
- if(p.y>0.05&&p.y<.85&&Math.abs(p.x)<.46&&dy>0)s.below++;
- if(s.below>=2&&p.y>=.24){this.shot=null;this.cooldown=t+600;return ['make']}
- if(Math.abs(p.x)>.62||p.y<-.12||t-s.crossTime>450){this.shot=null;this.cooldown=t+450;return ['uncertain']}
- }else if(p.y>.25||Math.abs(p.x)>1.15){this.shot=null;this.cooldown=t+450;return ['miss']}
- return events;
 }
-}
-root.ShotEngine=ShotEngine;
-if(typeof module!=='undefined')module.exports=ShotEngine;
+root.ShotEngine=ShotEngine;if(typeof module!=='undefined')module.exports=ShotEngine;
 })(typeof window!=='undefined'?window:globalThis);
