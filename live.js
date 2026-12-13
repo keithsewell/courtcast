@@ -205,19 +205,26 @@
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { }
     if (!audioCtx) {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      // iPhone: send all sound through an <audio> element (media playback ignores the ring/silent switch, Web Audio doesn't)
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (ios && audioCtx.createMediaStreamDestination) {
+        try { const dest = audioCtx.createMediaStreamDestination(); const el = document.createElement('audio'); el.setAttribute('playsinline', ''); el.srcObject = dest.stream; el.play().catch(() => { }); audioCtx.__out = dest; audioCtx.__el = el; } catch { }
+      }
       audioCtx.onstatechange = () => { showSound(); if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') audioCtx.resume().catch(() => { }); };
     }
-    try { const b = audioCtx.createBuffer(1, 1, 22050), n = audioCtx.createBufferSource(); n.buffer = b; n.connect(audioCtx.destination); n.start(0); } catch { }
+    if (audioCtx.__el && audioCtx.__el.paused) audioCtx.__el.play().catch(() => { });
+    try { const b = audioCtx.createBuffer(1, 1, 22050), n = audioCtx.createBufferSource(); n.buffer = b; n.connect(audioCtx.__out || audioCtx.destination); n.start(0); } catch { }
     if (audioCtx.state !== 'running') await audioCtx.resume();
     showSound();
   }
   function showSound() { const el = $('soundState'); if (!el) return; const st = audioCtx ? audioCtx.state : 'off'; el.textContent = st === 'running' ? 'SOUND ON' : 'SOUND OFF — TAP TEST VOICE'; el.style.color = st === 'running' ? '#c5ff4a' : '#ff8a7a'; }
   window.__wakeAudio = () => { if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => { }); };
+  document.addEventListener('touchend', () => { if (audioCtx?.__el?.paused) audioCtx.__el.play().catch(() => { }); window.__wakeAudio(); }, { passive: true });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) window.__wakeAudio(); });
   function play(type, tFrame = performance.now()) {
     if (muted || !audioCtx || !clips.has(type)) return; if (audioCtx.state !== 'running') audioCtx.resume().catch(() => { });
     if (source) { try { source.stop(); } catch { } }
-    const c = clips.get(type), node = audioCtx.createBufferSource(); node.buffer = c.buffer; node.connect(audioCtx.destination); node.start(0, c.offset, c.duration); source = node;
+    const c = clips.get(type), node = audioCtx.createBufferSource(); node.buffer = c.buffer; node.connect(audioCtx.__out || audioCtx.destination); node.start(0, c.offset, c.duration); source = node;
     aStatus(`Playing ${type} · ${Math.round(performance.now() - tFrame)} ms from camera frame to audio`);
   }
   async function setClip(type, bytes, skipIntro = false) {
@@ -267,9 +274,11 @@
     $('announcer').value = saved && [...$('announcer').options].some(o => o.value === saved) ? saved : 'el_' + pref.id;
     ann.setVoice($('announcer').value);
   }).catch(() => { });
-  $('announcer').onchange = () => { ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
+  const showClips = () => document.querySelectorAll('.audioRow, #ownClips').forEach(e => e.style.display = annOn() ? 'none' : ''); 
+  $('announcer').onchange = () => { showClips(); ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
   try { const vv = localStorage.getItem('courtcast-voice'); if (vv) $('announcer').value = vv; } catch { }
   $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); ann.setName($('playerName').value); aStatus('Loading voice…'); const id = ann.name ? 'nMake_0' : 'make_0'; try { await ann.load(id); await ann.load('heat3_0'); aStatus('Voice ready.'); ann.gen++; const p = ann.playId(id, true); if (p) await p; ann.playId('heat3_0', false); } catch (e) { aStatus(/quota/.test(e.message) ? 'ElevenLabs credits are used up for this month. Pick Charlie (already saved) or the Hype announcer.' : e.message); } };
+  showClips(); setTimeout(showClips, 1500);
   // Test hook for automated checks
   window.__courtcast = { ann, get engine() { return engine; }, get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
   loadModels();

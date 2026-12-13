@@ -57,7 +57,7 @@
       if (!clip || this.muted || !ctx) return null; if (ctx.state !== 'running') ctx.resume().catch(() => { }); // iOS can pause audio; wake it and play anyway
       if (interrupt && this.src) { try { this.src.onended = null; this.src.stop(); } catch { } this.src = null; }
       if (this.src) return null;
-      const n = ctx.createBufferSource(); n.buffer = clip.buffer; n.connect(ctx.destination); n.start(0, clip.offset, clip.duration);
+      const n = ctx.createBufferSource(); n.buffer = clip.buffer; n.connect(ctx.__out || ctx.destination); n.start(0, clip.offset, clip.duration);
       this.src = n; this.lastSpeech = performance.now(); this.nextIdle = 10000 + Math.random() * 8000; this.crowd.duck(clip.duration);
       return new Promise(res => { n.onended = () => { if (this.src === n) this.src = null; this.lastSpeech = performance.now(); res(); }; });
     }
@@ -112,7 +112,7 @@
       for (const id of ids.slice(1)) { try { await this.load(id); } catch { } }
       if (this.wantLoop) this.start();
     }
-    master() { const ctx = this.getCtx(); if (!this.gain) { this.gain = ctx.createGain(); this.gain.gain.value = 1; this.gain.connect(ctx.destination); } return this.gain; }
+    master() { const ctx = this.getCtx(); if (!this.gain) { this.gain = ctx.createGain(); this.gain.gain.value = 1; this.gain.connect(ctx.__out || ctx.destination); } return this.gain; }
     start() {
       this.wantLoop = true; if (!this.on || this.loop || !this.buf.has('murmur_0')) return;
       const ctx = this.getCtx(), n = ctx.createBufferSource(), g = ctx.createGain(); n.buffer = this.buf.get('murmur_0'); n.loop = true; g.gain.value = 0;
