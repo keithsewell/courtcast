@@ -191,7 +191,7 @@
   v.onloadeddata = draw; v.onended = () => { running = false; state('VIDEO DONE'); };
   $('start').onclick = async () => {
     if (!v.videoWidth) { perf('Turn on the camera or load a video first.'); return; }
-    await unlock().catch(() => { }); if (annOn()) { ann.setVoice($('announcer').value); ann.chatter = $('chatter').checked; ann.lastSpeech = performance.now(); ann.nextIdle = 15000; const iid = 'intro_' + Math.floor(Math.random() * 3); ann.load(iid).then(() => { if (!history.length && running) ann.playId(iid, false); }).catch(() => { }); ann.preload(); } else if (clips.size === 0) $('loadDavid').click();
+    await unlock().catch(() => { }); if (annOn()) { ann.setVoice($('announcer').value); ann.chatter = $('chatter').checked; ann.setName($('playerName').value); ann.lastSpeech = performance.now(); ann.nextIdle = 15000; const iid = ann.name ? 'nIntro_' + Math.floor(Math.random() * 3) : 'intro_' + Math.floor(Math.random() * 5); ann.load(iid).then(() => { if (!history.length && running) ann.playId(iid, false); }).catch(() => { }); ann.preload(); ann.crowd.setOn($('crowdOn').checked); ann.crowd.preload(); ann.crowd.start(); } else if (clips.size === 0) $('loadDavid').click();
     const token = ++runId; running = true; engine.reset(); hoopFull = null; frameNo = 0; dark.region = null; dark.bg = null; fpsT = performance.now();
     const rate = parseFloat(new URLSearchParams(location.search).get('rate')); if (!stream && rate > 0 && rate <= 1) v.playbackRate = rate; // ?rate=0.5 analyzes uploaded video in slow motion on slow devices
     await v.play().catch(() => { }); state('LIVE'); schedule(token);
@@ -235,9 +235,22 @@
   try { const m = localStorage.getItem('courtcast-ball'); if (m) $('ballMode').value = m; } catch { }
   $('ballMode').onchange = () => { try { localStorage.setItem('courtcast-ball', $('ballMode').value); } catch { } engine.reset(); dark.region = null; dark.bg = null; hoopFull = null; };
   $('chatter').onchange = () => { ann.chatter = $('chatter').checked; };
+  $('crowdOn').onchange = () => { ann.crowd.setOn($('crowdOn').checked); };
+  try { $('playerName').value = localStorage.getItem('courtcast-name') || ''; } catch { }
+  $('playerName').onchange = () => { const n = $('playerName').value.trim(); if (n && !CourtCastLines.validName(n)) { aStatus('Names can use letters, spaces, apostrophes and dashes (up to 20).'); return; } try { localStorage.setItem('courtcast-name', n); } catch { } ann.setName(n); if (running) ann.preload(); };
+  // Add the ElevenLabs voices from your account, if a key is set up on the server
+  fetch('/api/eleven-voices').then(r => r.json()).then(d => {
+    if (!d.enabled || !d.voices?.length) return;
+    const g = document.createElement('optgroup'); g.label = 'ElevenLabs (your account)';
+    for (const vv of d.voices) { const o = document.createElement('option'); o.value = 'el_' + vv.id; o.textContent = vv.name + (vv.desc ? ' — ' + vv.desc : ''); g.append(o); }
+    $('announcer').prepend(g);
+    let saved = null; try { saved = localStorage.getItem('courtcast-voice'); } catch { }
+    $('announcer').value = saved && [...$('announcer').options].some(o => o.value === saved) ? saved : 'el_' + d.voices[0].id;
+    ann.setVoice($('announcer').value);
+  }).catch(() => { });
   $('announcer').onchange = () => { ann.stop(); if (annOn()) { ann.setVoice($('announcer').value); if (running) ann.preload(); } try { localStorage.setItem('courtcast-voice', $('announcer').value); } catch { } };
   try { const vv = localStorage.getItem('courtcast-voice'); if (vv) $('announcer').value = vv; } catch { }
-  $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); aStatus('Loading voice…'); await ann.load('make_0').catch(e => aStatus(e.message)); ann.preload(); ann.say('make', [{ cat: 'heat3' }]); };
+  $('testVoice').onclick = async () => { await unlock().catch(() => { }); if (!annOn()) { play('make'); return; } ann.setVoice($('announcer').value); ann.setName($('playerName').value); aStatus('Loading voice…'); const id = ann.name ? 'nMake_0' : 'make_0'; try { await ann.load(id); await ann.load('heat3_0'); aStatus('Voice ready.'); ann.gen++; const p = ann.playId(id, true); if (p) await p; ann.playId('heat3_0', false); } catch (e) { aStatus(e.message); } };
   // Test hook for automated checks
   window.__courtcast = { ann, get engine() { return engine; }, get history() { return history; }, get backend() { return backend; }, get infMs() { return infMs; }, get fps() { return fps; } };
   loadModels();
